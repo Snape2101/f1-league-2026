@@ -529,6 +529,17 @@ submitted = scores[scores["Status"] == "Skilaði"]
 cur = cur.join(submitted.groupby("Nafn")["Score"].agg(Meðaltal="mean", Besta="min", Versta="max"))
 cur["Sæti"] = range(1, len(cur) + 1)
 
+# --- race wins: who had the lowest score in each race ---
+# Only submitted guesses count (a penalty can never "win" a race).
+# Ties: everyone on the lowest score gets the win, and it is also counted as "Jafnt".
+race_low = submitted.groupby("Round")["Score"].transform("min")
+race_winners = submitted[submitted["Score"] == race_low].copy()
+race_winners["Jafnt"] = race_winners.groupby("Round")["Nafn"].transform("size") > 1
+race_winners = race_winners.sort_values("Round")
+wins = race_winners.groupby("Nafn").agg(Sigrar=("Round", "size"), Jafnt=("Jafnt", "sum"))
+cur = cur.join(wins)
+cur[["Sigrar", "Jafnt"]] = cur[["Sigrar", "Jafnt"]].fillna(0).astype(int)
+
 last_round = scores["Round"].max()
 if scores["Round"].nunique() > 1:
     prev = standings(scores[scores["Round"] < last_round])
@@ -566,15 +577,18 @@ tab1, tab2, tab3, tab_guesses, tab4 = st.tabs(
 with tab1:
     st.subheader("Heildarstigataflan yfir tímabilið")
     table = cur.reset_index()[[
-        "Sæti", "Breyting", "Nafn", "Heildarstig", "Pows", "Keppnir", "Missti",
+        "Sæti", "Breyting", "Nafn", "Heildarstig", "Pows", "Sigrar", "Keppnir", "Missti",
         "Meðaltal", "Besta", "Versta"]]
     table["Heildarstig"] = table["Heildarstig"].astype(int)
     styled = table.style.highlight_min(subset=["Heildarstig"], color="#1e4620")
     if table["Pows"].max() > 0:   # skip when nobody has a Pow yet (otherwise all rows light up)
         styled = styled.highlight_max(subset=["Pows"], color="#1f3a5f")
+    if table["Sigrar"].max() > 0:
+        styled = styled.highlight_max(subset=["Sigrar"], color="#4a2f5c")
     styled = styled.format({"Meðaltal": "{:.1f}", "Besta": "{:.0f}", "Versta": "{:.0f}"})
     st.dataframe(styled, width="stretch", hide_index=True)
-    st.caption("Grænt = fæst stig, blátt = flestir Pows. "
+    st.caption("Grænt = fæst stig, blátt = flestir Pows, fjólublátt = flestir sigrar. "
+               "Sigrar = fjöldi keppna með lægsta skor (sjá samantekt neðst). "
                "Breyting = hreyfing á stöðu frá síðustu keppni. "
                "Missti = fjöldi keppna sem spá vantaði (refsing reiknuð). "
                "Meðaltal/Besta/Versta miðast aðeins við keppnir þar sem spá var skilað.")
@@ -607,6 +621,34 @@ with tab1:
                     s["driver"],
                     note=f"−{gap:g} stig frá efsta" if gap > 0 else "",
                 )
+
+    # --- summary: how often each player had the lowest score in a race ---
+    st.markdown("---")
+    st.subheader("🏅 Lægsta skor í keppni")
+    n_races = int(submitted["Round"].nunique())
+    win_table = cur.reset_index()[["Nafn", "Sigrar", "Jafnt"]].sort_values(
+        ["Sigrar", "Nafn"], ascending=[False, True])
+    for start in range(0, len(win_table), 6):
+        chunk = list(win_table.iloc[start:start + 6].itertuples())
+        for col, row in zip(st.columns(len(chunk)), chunk):
+            with col:
+                podium_card(
+                    row.Nafn,
+                    f"{row.Sigrar} {'sigur' if row.Sigrar == 1 else 'sigrar'}",
+                    note=f"þar af {row.Jafnt} jafnt" if row.Jafnt else "",
+                )
+
+    won_races = race_winners.assign(
+        Keppni=lambda d: d["Race"] + np.where(d["Jafnt"], " (jafnt)", "")
+    ).groupby("Nafn")["Keppni"].apply(", ".join)
+    detail = win_table.assign(Keppnir=win_table["Nafn"].map(won_races).fillna("—"))
+    with st.expander("Hvaða keppnir?"):
+        st.dataframe(
+            detail.rename(columns={"Jafnt": "Þar af jafnt", "Keppnir": "Keppnir með lægsta skor"}),
+            width="stretch", hide_index=True)
+    st.caption(f"Talið yfir {n_races} keppnir. Aðeins spár sem skilað var telja. "
+               "Ef tveir eða fleiri eru jafnir á lægsta skori fá allir sigurinn, "
+               "svo samtalan getur verið hærri en fjöldi keppna.")
 
 with tab2:
     st.subheader("Skoða ákveðna keppni")
